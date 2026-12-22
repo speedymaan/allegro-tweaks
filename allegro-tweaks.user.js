@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Allegro.hu tweaks
 // @namespace    https://github.com/speedymaan/allegro-tweaks
-// @version      2.2.4
+// @version      2.2.5
 // @description  Hides "Szponzorált" ads, adds a real unit-price sort for filtered allegro.hu result lists, and shows seller rating details on product pages.
 // @homepageURL  https://github.com/speedymaan/allegro-tweaks
 // @updateURL    https://raw.githubusercontent.com/speedymaan/allegro-tweaks/main/allegro-tweaks.user.js
@@ -216,6 +216,12 @@
     return [...new Set(joined === s ? read(s) : [...read(joined), ...read(s)])].filter(q => q > 0);
   }
 
+  // Piece count in a title: "8x Purina …", "Purina … x 8", "Purina … 8 db". 1 if there is none.
+  function titleCount(title) {
+    const m = String(title || '').toLowerCase().match(/(?:^|\s)(\d+)\s*[x×](?!\S)|(?:^|\s)[x×]\s*(\d+)(?!\S)|(?:^|\s)(\d+)\s*(?:db|darab)/);
+    return m ? +(m[1] || m[2] || m[3]) : 1;
+  }
+
   const near = (a, b) => a && b && Math.abs(a / b - 1) <= 0.2;
 
   // Sellers sometimes enter wrong sizes (1500 ml dish soap shown as "2 Ft/l", a 6 kg pack as 48 kg).
@@ -230,6 +236,9 @@
     const sizes = fromTitle.length ? fromTitle : paramSizes(params, unit.u);
     if (!sizes.length) return implied > 100 ? NaN : null; // >100 kg/l for a consumer pack
     if (near(implied, sizes[0])) return null;
+    // "8x Purina …" without a size, 750 g in the parameters: that is per bag, so 8 × 750 g is right too.
+    const count = fromTitle.length ? 1 : titleCount(title);
+    if (count > 1 && near(implied, Math.min(...sizes) * count)) return null;
     return sizes.some(q => near(implied, q)) ? unit.v : price / Math.min(...sizes);
   }
   const W = v => [{ name: 'Termék tömege', values: [v] }];
@@ -255,6 +264,11 @@
   console.assert(suspicious(6000, { v: 2, u: 'kg' }, [], 'Ariel kapszula 60 db 1,5 kg') === 4000, 'suspicious: fits neither, smaller size');
   console.assert(suspicious(10000, { v: 4000, u: 'kg' }, W('2.5 kg'), 'Kávé 2 500 g') === null, 'suspicious: spaced thousands');
   console.assert(suspicious(6000, { v: 2000, u: 'kg' }, W('3 kg'), 'Kutyatáp 5-10 kg kutyáknak 3 kg') === null, 'suspicious: animal weight ignored');
+  console.assert(suspicious(27990, { v: 4665, u: 'kg' }, W('750 g'), '8x Purina One Dual Nature száraztáp') === null, 'suspicious: count in title, size in parameters');
+  console.assert(suspicious(27990, { v: 583, u: 'kg' }, W('750 g'), '8x Purina One Dual Nature száraztáp') === 37320, 'suspicious: count in title, wrong price still flagged');
+  console.assert(suspicious(3000, { v: 500, u: 'kg' }, W('3 kg'), 'Purina száraztáp') === 1000, 'suspicious: no count, wrong price still flagged');
+  for (const [t, want] of [['8x Purina', 8], ['8 x Purina', 8], ['Purina x 8', 8], ['Purina 8 db', 8], ['Purina', 1], ['Jeep 4x4', 1]])
+    console.assert(titleCount(t) === want, 'titleCount: ' + t);
 
   async function loadPage(n, base, signal) {
     const url = new URL(base);

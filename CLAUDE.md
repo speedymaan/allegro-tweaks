@@ -35,12 +35,12 @@ It runs on all `https://allegro.hu/*` pages. Parts 1 and 3 are active only on se
 - The list address is saved at the click (`base`), because the site can change `location` while pages load. Closing the panel, or clicking the button again, aborts the running load (`closePanel`, `AbortController`).
 - Unit labels: `Ft/kg`, `Ft/100 g`, `Ft/l`, `Ft/100 ml`, `Ft/egység`, normalised by `parseUnit` to kg / l / egység.
 - Bad seller data is common. `suspicious()` compares the pack size implied by Allegro's unit price with the size in the title (`titleSizes`, which takes priority because per-bag parameters on multipacks are normal) or else the parameters (`paramSizes`). If they differ by more than 20%, the item shows ⚠ and sorts by the size-based price. If it's absurd (>100 kg/l) with no size to correct it, it shows "(hibás?)" and goes last. `egység` (per-piece) prices are not checked.
-- Some sizes can be read two ways: "60 db 1,5 kg" (60 × 1.5 kg, or 1.5 kg in total), "2 500 g" (2500 g, or "… 2" + 500 g). `titleSizes` / `paramSizes` return all readings, best guess first. `suspicious()` must never invent a bargain from them: if Allegro's price fits only the second reading, it is kept and shown with ⚠ "bizonytalan méret"; if it fits none, the smaller size is used. Animal weights ("5-10 kg", "10 kg felett") are ignored.
+- Some sizes can be read two ways: "60 db 1,5 kg" (60 × 1.5 kg, or 1.5 kg in total), "2 500 g" (2500 g, or "… 2" + 500 g). `titleSizes` / `paramSizes` return all readings, best guess first. `suspicious()` must never invent a bargain from them: if Allegro's price fits only the second reading, it is kept and shown with ⚠ "bizonytalan méret"; if it fits none, the smaller size is used. If the title has only a count ("8x Purina …", `titleCount`) and the parameters a per-bag size, Allegro's price is also accepted when it fits count × size. Animal weights ("5-10 kg", "10 kg felett") are ignored.
 - Seller-provided strings go into `innerHTML`, so always pass them through `esc()`, and URLs through `safeUrl()`.
 
 ## Testing
 
-- The script runs `console.assert` self-checks for `sellerInfo`, `parseUnit`, `paramSizes`, `titleSizes` and `suspicious` on load. Run them outside the browser with:
+- The script runs `console.assert` self-checks for `sellerInfo`, `parseUnit`, `paramSizes`, `titleSizes`, `titleCount` and `suspicious` on load. Run them outside the browser with:
 
   ```sh
   node -e "const s=require('fs').readFileSync('allegro-tweaks.user.js','utf8');new Function(s);let f=0;console.assert=(c,m)=>{if(!c){f++;console.log('FAIL',m)}};eval(s.slice(s.indexOf('function sellerInfo'),s.indexOf('async function loadPage')));console.log('failed:',f)"
@@ -49,7 +49,7 @@ It runs on all `https://allegro.hu/*` pages. Parts 1 and 3 are active only on se
 - Manual check in the browser with Tampermonkey:
   - The "Szponzorált" ads are gone on a category page, page 2 (loaded in place) and a `/kereses` search.
   - On `https://allegro.hu/kategoria/kave-szemes-kave-74035?csomagolas-merete=1000%20g&allegro-smart-standard=1&order=p`, page 1 shows its ~60 "Reklámozott" offers and hides only the 4 "Szponzorált" ones.
-  - The sort on `https://allegro.hu/kategoria/allateledel-szaraz-tap-90040?marka=Purina&marka=Purina%20ONE&order=ppu` (2 pages) puts the 9.75 kg Purina One bags (≈1610 Ft/kg) near the top, and the "Purina ONE Junior 8x750 g" with wrong data gets ⚠.
+  - The sort on `https://allegro.hu/kategoria/allateledel-szaraz-tap-90040?marka=Purina&marka=Purina%20ONE&order=ppu` (2 pages) puts the 9.75 kg Purina One bags (≈1610 Ft/kg) near the top, and the "Purina ONE Junior 8x750 g" with wrong data gets ⚠, while "8x Purina One Dual Nature" (no size in the title, ≈4665 Ft/kg) gets none.
   - A broad search (e.g. `ásványvíz`, 13 pages) is refused.
   - On `https://allegro.hu/felhasznalo/Kawusiajacobsa/kave-szemes-kave-74035?csomagolas-merete=1000%20g&order=p` (seller-shop category) the sort button appears and lists all items by Ft/kg (6 in December 2026).
   - On `https://allegro.hu/felhasznalo/esiteo_pl/ertekeles` there is no sort button.
