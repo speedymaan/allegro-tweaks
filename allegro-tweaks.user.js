@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Allegro.hu tweaks
 // @namespace    https://github.com/speedymaan/allegro-tweaks
-// @version      2.2.3
+// @version      2.2.4
 // @description  Hides "Szponzorált" ads, adds a real unit-price sort for filtered allegro.hu result lists, and shows seller rating details on product pages.
 // @homepageURL  https://github.com/speedymaan/allegro-tweaks
 // @updateURL    https://raw.githubusercontent.com/speedymaan/allegro-tweaks/main/allegro-tweaks.user.js
@@ -25,7 +25,8 @@
   const HIDE_CLASS = 'ahs-hide'; // set on each list item we hide
 
   // The site navigates without full reloads, so this is re-checked constantly.
-  const isListingPage = () => /^\/(kereses|kategoria\/|felhasznalo\/[^/]+\/[^/]+)/.test(location.pathname);
+  // /felhasznalo/<login>/ertekeles is the seller's ratings page, not a list.
+  const isListingPage = () => /^\/(kereses|kategoria\/|felhasznalo\/[^/]+\/(?!ertekeles(\/|$))[^/]+)/.test(location.pathname);
 
   const labelSel = AD_WORDS.map(w => `button[aria-label^="${w}"]`);
   const style = document.createElement('style');
@@ -97,12 +98,13 @@
 
   // get(testid) → that element's text or null. Returns {pos, neg, details}, or null when the page has no rating counts.
   function sellerInfo(get) {
-    const pos = parseInt(get('recommended-total')), neg = parseInt(get('not-recommended-total'));
+    const join = t => String(t ?? '').replace(/(\d)[\s.](?=\d{3}(?!\d))/g, '$1'); // "50 302" → "50302"
+    const pos = parseInt(join(get('recommended-total'))), neg = parseInt(join(get('not-recommended-total')));
     if (Number.isNaN(pos) || Number.isNaN(neg)) return null;
     const parts = [];
     const age = get('account-details')?.replace(/^az Allegrón\s*/, '');
     if (age) parts.push(`${age} az Allegrón`);
-    const rem = get('removed-and-excluded-ratings-detailed') || '';
+    const rem = join(get('removed-and-excluded-ratings-detailed'));
     const removed = rem.match(/(\d+) eltávolított/), comp = rem.match(/ebből (\d+) kompenzáció/);
     if (removed) parts.push(`${removed[1]} eltávolított értékelés` + (comp ? `, ebből ${comp[1]} kompenzáció után` : ''));
     return { pos, neg, details: parts.join(' · ') };
@@ -113,6 +115,8 @@
     'removed-and-excluded-ratings-detailed': '150 eltávolított értékelés (3 az Allegro által, 147 a vevők által, ebből 49 kompenzációt követően)Az Allegro…520 kizárt értékelés' })))
     === JSON.stringify({ pos: 50302, neg: 669, details: '9 év és 4 hónap felett az Allegrón · 150 eltávolított értékelés, ebből 49 kompenzáció után' }), 'sellerInfo full');
   console.assert(JSON.stringify(sellerInfo(T({ 'recommended-total': '3', 'not-recommended-total': '0' }))) === '{"pos":3,"neg":0,"details":""}', 'sellerInfo minimal');
+  console.assert(JSON.stringify(sellerInfo(T({ 'recommended-total': '50 302', 'not-recommended-total': '1\u00a0669', 'removed-and-excluded-ratings-detailed': '1 150 eltávolított értékelés' })))
+    === '{"pos":50302,"neg":1669,"details":"1150 eltávolított értékelés"}', 'sellerInfo thousands separators');
   console.assert(sellerInfo(T({})) === null, 'sellerInfo no data');
 
   const THUMB = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"%T><path fill="currentColor" d="M9 21h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.58 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2zM9 9l4.34-4.34L12 10h9v2l-3 7H9V9zM1 9h4v12H1z"/></svg>';
@@ -166,8 +170,9 @@
   console.assert(parseUnit('ingyen') === null && parseUnit(undefined) === null, 'parseUnit junk');
 
   // Total size from the item's own parameters ("Termék tömege=6 kg", "Űrtartalom=1000 ml" × "Darabszám a csomagban"),
-  // in the same base unit (kg or l) as the unit price, or null.
-  function paramQty(params, base) {
+  // in the same base unit (kg or l) as the unit price. Returns the possible readings, best guess first; [] if unknown.
+  // With a piece count there are two: the size may be per piece (24 × 330 ml) or already the total (60 capsules, 1.5 kg).
+  function paramSizes(params, base) {
     let qty = null, count = 1;
     for (const p of params || []) {
       const val = String((p.values || [])[0] || '');
@@ -179,24 +184,36 @@
       }
       if (p.name === 'Darabszám a csomagban' && parseInt(val) > 0) count = parseInt(val);
     }
-    return qty ? qty * count : null;
+    return !qty ? [] : count > 1 ? [qty * count, qty] : [qty];
   }
 
   // Total size written in the title: "2x900ml", "75MLX2", "330 ml - 24 db", "6x Purina … 1,4 kg", "1 kg … x 2".
-  // shortcut: only these common patterns; anything else returns null and the parameters decide.
-  function titleQty(title, base) {
-    const s = String(title || '').toLowerCase().replace(/(\d),(\d)/g, '$1.$2');
+  // Returns the possible readings, best guess first; [] if there is no size.
+  // shortcut: only these common patterns; anything else returns [] and the parameters decide.
+  function titleSizes(title, base) {
     const U = '(kg|g|l|ml)(?![a-wyzáéíóöőúüű])'; // unit not followed by a letter, except "x" ("75mlx2")
-    const toBase = (n, u) => ((u === 'kg' || u === 'g' ? 'kg' : 'l') === base ? ((u === 'g' || u === 'ml') ? n / 1000 : n) : null);
-    let m = s.match(new RegExp('(\\d+)\\s*[x×*]\\s*(\\d+(?:\\.\\d+)?)\\s*' + U));
-    if (m) return toBase(+m[2], m[3]) && toBase(+m[2], m[3]) * m[1];
-    m = s.match(new RegExp('(\\d+(?:\\.\\d+)?)\\s*' + U + '\\s*[x×*]\\s*(\\d+)'));
-    if (m) return toBase(+m[1], m[2]) && toBase(+m[1], m[2]) * m[3];
-    m = s.match(new RegExp('(\\d+(?:\\.\\d+)?)\\s*' + U));
-    const size = m && toBase(+m[1], m[2]);
-    if (!size) return null;
-    const c = s.match(/(?:^|\s)[x×]\s*(\d+)\b|\b(\d+)\s*(?:db|darab)\b|(?:^|\s)(\d+)\s*[x×]\s+(?=\D)/);
-    return size * (c ? +(c[1] || c[2] || c[3]) : 1);
+    const N = '(\\d+(?:\\.\\d+)?)\\s*';
+    const toBase = (n, u) => ((u === 'kg' || u === 'g' ? 'kg' : 'l') === base ? ((u === 'g' || u === 'ml') ? n / 1000 : n) : 0);
+    const s = String(title || '').toLowerCase().replace(/(\d),(\d)/g, '$1.$2')
+      // Animal weights, not pack sizes: "5-10 kg", "10 kg felett", "10 kg-ig".
+      .replace(new RegExp(N + '(?:kg\\s*)?[-–]\\s*' + N + 'kg(?![a-zá-ű])', 'g'), (all, lo, hi) => (+lo < +hi ? ' ' : all))
+      .replace(new RegExp(N + 'kg(?:\\s*-?ig|\\s+(?:felett|alatt)i?)(?![a-zá-ű])', 'g'), ' ');
+    const read = t => {
+      let m = t.match(new RegExp('(\\d+)\\s*(?:db|darab)?\\s*[x×*]\\s*' + N + U));
+      if (m) return [toBase(+m[2], m[3]) * m[1]];
+      m = t.match(new RegExp(N + U + '\\s*[x×*]\\s*(\\d+)'));
+      if (m) return [toBase(+m[1], m[2]) * m[3]];
+      m = t.match(new RegExp(N + U));
+      if (!m) return [];
+      const size = toBase(+m[1], m[2]);
+      const c = t.match(/(?:^|\s)[x×]\s*(\d+)\b|\b(\d+)\s*(?:db|darab)|(?:^|\s)(\d+)\s*[x×]\s+(?=\D)/);
+      if (!c) return [size];
+      // "24 db" may be a multipack (24 bottles of 330 ml) or the contents (60 capsules, 1.5 kg in total).
+      return c[2] ? [size * c[2], size] : [size * (c[1] || c[3])];
+    };
+    // "2 500 g" is usually 2500 g, but can be "… 2" followed by "500 g".
+    const joined = s.replace(new RegExp('(?<![\\d.])([1-9])\\s(\\d{3}\\s*(?:g|ml)(?![a-wyzáéíóöőúüű]))', 'g'), '$1$2');
+    return [...new Set(joined === s ? read(s) : [...read(joined), ...read(s)])].filter(q => q > 0);
   }
 
   const near = (a, b) => a && b && Math.abs(a / b - 1) <= 0.2;
@@ -204,34 +221,45 @@
   // Sellers sometimes enter wrong sizes (1500 ml dish soap shown as "2 Ft/l", a 6 kg pack as 48 kg).
   // The title is the tie-breaker because per-bag parameters on multipacks are normal.
   // Returns null if Allegro's unit price looks right, the size-based price if not, NaN if absurd but unknown.
+  // When the size can be read two ways it never invents a bargain: if Allegro's price fits the second reading, it is
+  // returned unchanged (shown with ⚠); if it fits neither, the smaller size (= higher unit price) is used.
   function suspicious(price, unit, params, title) {
     if (unit.u === 'egység') return null; // piece counts in parameters are too often wrong to judge by
     const implied = price / unit.v;       // pack size Allegro's unit price implies
-    const tq = titleQty(title, unit.u), pq = paramQty(params, unit.u);
-    if (tq) return near(implied, tq) ? null : price / tq;
-    if (pq && !near(implied, pq)) return price / pq;
-    return implied > 100 ? NaN : null;    // >100 kg/l for a consumer pack
+    const fromTitle = titleSizes(title, unit.u);
+    const sizes = fromTitle.length ? fromTitle : paramSizes(params, unit.u);
+    if (!sizes.length) return implied > 100 ? NaN : null; // >100 kg/l for a consumer pack
+    if (near(implied, sizes[0])) return null;
+    return sizes.some(q => near(implied, q)) ? unit.v : price / Math.min(...sizes);
   }
   const W = v => [{ name: 'Termék tömege', values: [v] }];
-  console.assert(paramQty(W('6 kg'), 'kg') === 6, 'paramQty kg');
-  console.assert(Math.abs(paramQty([{ name: 'Űrtartalom', values: ['330 ml'] }, { name: 'Darabszám a csomagban', values: ['24 db'] }], 'l') - 7.92) < 1e-9, 'paramQty multipack');
-  console.assert(paramQty([{ name: 'Űrtartalom', values: ['1 l'] }], 'kg') === null, 'paramQty other unit');
+  console.assert(paramSizes(W('6 kg'), 'kg')[0] === 6, 'paramSizes kg');
+  console.assert(near(paramSizes([{ name: 'Űrtartalom', values: ['330 ml'] }, { name: 'Darabszám a csomagban', values: ['24 db'] }], 'l')[0], 7.92), 'paramSizes multipack');
+  console.assert(paramSizes([{ name: 'Űrtartalom', values: ['1 l'] }], 'kg').length === 0, 'paramSizes other unit');
   for (const [t, b, want] of [['Fairy Folyadék Lemon 2x900ml', 'l', 1.8], ['FOGKRÉM ELMEX 75MLX2', 'l', 0.15],
     ['Cisowianka víz 330 ml - 24 db', 'l', 7.92], ['Lavazza Suerte 1 kg szemes kávé x 2', 'kg', 2], ['Mosogatószer0,9 l', 'l', 0.9],
-    ['6x Purina One száraztáp 1,4 kg', 'kg', 8.4], ['Persil Color 4,4 kg 80 mosás', 'kg', 4.4], ['Laptop 15 col', 'kg', null]]) {
-    const got = titleQty(t, b);
-    console.assert(want === null ? got === null : near(got, want), 'titleQty: ' + t + ' → ' + got);
+    ['6x Purina One száraztáp 1,4 kg', 'kg', 8.4], ['Persil Color 4,4 kg 80 mosás', 'kg', 4.4], ['Laptop 15 col', 'kg', null],
+    ['Kávé 2 500 g', 'kg', 2.5], ['Kutyatáp 5-10 kg kutyáknak 3 kg', 'kg', 3], ['Kutyatáp 10 kg feletti kutyáknak 3 kg', 'kg', 3],
+    ['Kutyatáp 5-10 kg', 'kg', null], ['Víz 6 db x 1,5 l', 'l', 9], ['Kávé 1kg, 2 darabos csomag', 'kg', 2]]) {
+    const got = titleSizes(t, b)[0] ?? null;
+    console.assert(want === null ? got === null : got !== null && Math.abs(got / want - 1) < 0.01, 'titleSizes: ' + t + ' → ' + got);
   }
   console.assert(Math.round(suspicious(26140, { v: 545, u: 'kg' }, W('6 kg'), 'Purina ONE Junior 8x750 g')) === 4357, 'suspicious: seller multiplied pack');
   console.assert(suspicious(13185, { v: 2198, u: 'kg' }, W('750 g'), 'PURINA ONE NATURAL DEFENSE 8x750g') === null, 'suspicious: multipack is fine');
   console.assert(suspicious(15700, { v: 1610, u: 'kg' }, W('9.75 kg'), 'Purina One Sterilcat 9,75kg') === null, 'suspicious: correct');
   console.assert(Math.round(suspicious(2425, { v: 2, u: 'l' }, [], 'Fairy Original Lemon 1500 ml')) === 1617, 'suspicious: absurd, title size');
   console.assert(Number.isNaN(suspicious(2425, { v: 2, u: 'l' }, [], 'Fairy')), 'suspicious: absurd, no size');
+  console.assert(suspicious(6000, { v: 4000, u: 'kg' }, [], 'Ariel kapszula 60 db 1,5 kg') === 4000, 'suspicious: piece count is contents, keep price');
+  console.assert(suspicious(6000, { v: 4000, u: 'kg' }, [...W('1.5 kg'), { name: 'Darabszám a csomagban', values: ['60 db'] }], 'Ariel kapszula') === 4000, 'suspicious: same from parameters');
+  console.assert(suspicious(3000, { v: 379, u: 'l' }, [], 'Víz 330 ml - 24 db') === null, 'suspicious: multipack by db is fine');
+  console.assert(suspicious(6000, { v: 2, u: 'kg' }, [], 'Ariel kapszula 60 db 1,5 kg') === 4000, 'suspicious: fits neither, smaller size');
+  console.assert(suspicious(10000, { v: 4000, u: 'kg' }, W('2.5 kg'), 'Kávé 2 500 g') === null, 'suspicious: spaced thousands');
+  console.assert(suspicious(6000, { v: 2000, u: 'kg' }, W('3 kg'), 'Kutyatáp 5-10 kg kutyáknak 3 kg') === null, 'suspicious: animal weight ignored');
 
-  async function loadPage(n) {
-    const url = new URL(location.href);
+  async function loadPage(n, base, signal) {
+    const url = new URL(base);
     url.searchParams.set('p', n);
-    const html = await (await fetch(url, { credentials: 'include' })).text();
+    const html = await (await fetch(url, { credentials: 'include', signal })).text();
     const m = html.match(/<script[^>]*>(\{"__listing_StoreState".*?)<\/script>/s);
     if (!m) throw new Error('Allegro nem adott találati adatot (captcha vagy hiba). Töltsd újra az oldalt, és próbáld újra.');
     return JSON.parse(m[1]).__listing_StoreState.items;
@@ -250,28 +278,32 @@
     document.body.appendChild(btn);
   }
 
+  let closePanel = null; // closes the open panel and stops its loading
   function openPanel() {
-    document.getElementById('aus-panel')?.remove();
+    closePanel?.();
+    const loading = new AbortController();
     const panel = document.createElement('div');
     panel.id = 'aus-panel';
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', 'Valódi egységár szerinti lista');
     panel.innerHTML = '<header><strong>Egységár szerint</strong><span aria-live="polite"></span>' +
       '<button type="button" aria-label="Bezárás">✕</button></header><div class="aus-body"></div>';
-    const close = () => { panel.remove(); document.removeEventListener('keydown', onKey); };
+    const close = () => { loading.abort(); panel.remove(); closePanel = null; document.removeEventListener('keydown', onKey); };
     const onKey = e => { if (e.key === 'Escape') close(); };
     panel.querySelector('header button').addEventListener('click', close);
     document.addEventListener('keydown', onKey);
+    closePanel = close;
     document.body.appendChild(panel);
     panel.querySelector('header button').focus();
-    return { status: t => { panel.querySelector('header span').textContent = t; }, body: panel.querySelector('.aus-body') };
+    return { signal: loading.signal, status: t => { panel.querySelector('header span').textContent = t; }, body: panel.querySelector('.aus-body') };
   }
 
   async function runSort() {
     const ui = openPanel();
+    const base = location.href; // fixed at the click: the site can change the address while pages load
     try {
       ui.status('Betöltés: 1. oldal…');
-      const first = await loadPage(1);
+      const first = await loadPage(1, base, ui.signal);
       const meta = first.searchMeta || {};
       const pages = meta.lastAvailablePage || 1;
       if (pages > MAX_PAGES) {
@@ -283,30 +315,34 @@
       for (let p = 2; p <= pages; p++) {
         ui.status(`Betöltés: ${p}/${pages}. oldal…`);
         await new Promise(r => setTimeout(r, 300)); // be gentle, avoids Allegro's bot check
-        elements.push(...(await loadPage(p)).elements);
+        elements.push(...(await loadPage(p, base, ui.signal)).elements);
       }
-      render(ui, elements, pages);
+      render(ui, elements, pages, meta.availableCount);
     } catch (err) {
+      if (ui.signal.aborted) return; // panel closed
       ui.status(err.message);
     }
   }
 
-  function render(ui, elements, pages) {
-    const seen = new Set();
+  function render(ui, elements, pages, available) {
+    const seen = new Set(), adIds = new Set();
     const groups = {};
-    let noUnit = 0, ads = 0;
+    let noUnit = 0;
     for (const e of elements) {
-      if (!e.offerId || seen.has(e.offerId)) continue;
+      if (!e.offerId) continue;
+      // Ads first: the same offer is often in the list as a real one too, and that one must stay.
+      if (e.isSponsored || e.context === 'SPONSORED') { adIds.add(e.offerId); continue; } // "Reklámozott" (PROMOTED) stays: real offers
+      if (seen.has(e.offerId)) continue;
       seen.add(e.offerId);
-      if (e.isSponsored || e.context === 'SPONSORED') { ads++; continue; } // "Reklámozott" (PROMOTED) stays: real offers
       const price = parseFloat(e.price?.mainPrice?.amount);
       const unit = parseUnit(e.pricePerUnit?.[0]?.labelParts?.map(p => p.text).join(''));
       if (!unit || !price) { noUnit++; continue; }
       const alt = suspicious(price, unit, e.parameters, e.title?.text);
       (groups[unit.u] ||= []).push({ e, price, unit, bad: alt !== null, alt });
     }
-    const total = seen.size - ads;
-    ui.status(`Teljes lista: ${total} termék ${pages} oldalról. Hirdetések kihagyva: ${ads}. Egységár nélkül: ${noUnit}.`);
+    // availableCount doesn't include ads. Offers can move between pages while loading, so check that we got them all.
+    ui.status((seen.size < available ? `⚠ Nem teljes lista: ${seen.size} / ${available} termék` : `Teljes lista: ${seen.size} termék`) +
+      ` ${pages} oldalról. Hirdetések kihagyva: ${adIds.size}. Egységár nélkül: ${noUnit}.` + (seen.size < available ? ' Próbáld újra.' : ''));
     const units = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length);
     if (!units.length) { ui.body.innerHTML = '<p>Ennél a listánál az Allegro nem ad egységárat.</p>'; return; }
     ui.body.innerHTML = units.map(u => {
@@ -320,6 +356,7 @@
           <span>${esc(e.title?.text)}</span>
           <span class="aus-ppu${bad ? ' aus-bad' : ''}">${!bad ? `${fmt(unit.v)} ${unitName}`
             : Number.isNaN(alt) ? `⚠ ${fmt(unit.v)} ${unitName} (hibás?)`
+            : alt === unit.v ? `⚠ ${fmt(alt)} ${unitName}<span class="aus-price">bizonytalan méret</span>`
             : `⚠ ${fmt(alt)} ${unitName}<span class="aus-price">Allegro szerint ${fmt(unit.v)}</span>`}
             <span class="aus-price">${fmt(price)} Ft</span></span>
         </a>`).join('');

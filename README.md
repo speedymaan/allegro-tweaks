@@ -18,10 +18,11 @@ Tampermonkey checks this URL for updates automatically.
 1. Search or open a category, then **narrow it with Allegro's filters** (brand, package size, etc.).
 2. Click **Egységár ↑ (valódi)** in the bottom-right corner.
 
-- **Complete or nothing.** If the list has more than 10 pages, the script refuses to sort and asks you to narrow the filters. A partially sorted list could miss the cheapest item.
+- **Complete or nothing.** If the list has more than 10 pages, the script refuses to sort and asks you to narrow the filters. A partially sorted list could miss the cheapest item. If offers go missing while the pages load, the panel says "⚠ Nem teljes lista"; just try again.
+- Closing the panel stops the loading.
 - "Szponzorált" ads are left out; "Reklámozott" offers are included. Items with different units (kg, l, db) are listed in separate sections.
 - **Lists with one fixed size** (e.g. the "Csomagolás mérete: 1000 g" filter) don't need this button, even above 10 pages: there the price *is* the unit price, so use Allegro's "ár: növekvő" sort. Allegro shows such lists in two blocks, both sorted by price: first all "Reklámozott" offers, then the normal ones under the "Termékek" heading (can start several pages later). The cheapest offer is the cheaper of the two blocks' first items.
-- **⚠ marks a unit price that looks wrong.** Sellers sometimes enter wrong sizes (e.g. a 1500 ml dish soap listed at "2 Ft/l"). The script compares Allegro's unit price with the size in the title and in the item's parameters. If they disagree, it shows the size-based price with ⚠ and sorts by it. Unit prices that are absurd but can't be corrected are marked "(hibás?)" and listed last.
+- **⚠ marks a unit price that looks wrong.** Sellers sometimes enter wrong sizes (e.g. a 1500 ml dish soap listed at "2 Ft/l"). The script compares Allegro's unit price with the size in the title and in the item's parameters. If they disagree, it shows the size-based price with ⚠ and sorts by it. Unit prices that are absurd but can't be corrected are marked "(hibás?)" and listed last. If the size can be read two ways (e.g. "60 db 1,5 kg"), Allegro's price is kept and marked "bizonytalan méret".
 - Items Allegro gives no unit price for (e.g. WC paper, diapers) are only counted, not sorted.
 
 ## Limits
